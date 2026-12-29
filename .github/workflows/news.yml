@@ -12,9 +12,9 @@ concurrency: kpx-feed
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Refresh news
         run: |
           mkdir -p public

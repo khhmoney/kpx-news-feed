@@ -14,7 +14,33 @@ def classify(title):
 def get(link,key=None):
     req=net.Request(link,headers={'X-ACCESS-KEY':key} if key else {})
     with net.urlopen(req,timeout=32) as r:return r.read(4000000)
+from urllib.error import HTTPError
+import time, random
+
+def google_rss(feed):
+    for attempt in range(3):
+        try:
+            root=ET.fromstring(get(feed))
+            if root.findall('.//item'):
+                return root
+            raise ValueError('empty feed')
+        except (OSError, ET.ParseError, ValueError) as exc:
+            delay=15*2**attempt + random.randint(0,5)
+            if isinstance(exc,HTTPError):
+                print('Google RSS HTTP',exc.code)
+                if exc.code not in (429,500,502,503,504):break
+                retry=exc.headers.get('Retry-After') if exc.headers else None
+                if retry:
+                    if not retry.isdigit() or int(retry)>60:break
+                    delay=max(delay,int(retry))
+            if attempt==2:break
+            time.sleep(delay)
+    print('Google RSS unavailable; trying ministry RSS.')
+    return None
+
+primary_ok=True
 def fetch():
+    global primary_ok
     key=os.getenv('NEWSDATA_API_KEY')
     if key:
         for term in ['정전','전력수급','원전','송전망','태양광','해상풍력']:
@@ -25,8 +51,9 @@ def fetch():
     else:
         query='정전 OR 송전망 OR 원전 OR 전력수급 OR 해상풍력 OR 태양광발전 when:7d'
         feed='https://news.google.com/rss/search?'+url.urlencode(dict(q=query,hl='ko',gl='KR',ceid='KR:ko'))
-        root=ET.fromstring(get(feed))
-        for x in root.findall('.//item'):
+        root=google_rss(feed)
+        primary_ok=root is not None
+        for x in (root.findall('.//item') if primary_ok else []):
             press=x.findtext('source') or '매체 미확인'
             yield (x.findtext('title') or '').removesuffix(' - '+press),press,x.findtext('pubDate'),x.findtext('link')
         try:root=ET.fromstring(get('https://www.mcee.go.kr/home/web/board/rss.do?menuId=10598&boardMasterId=939'))
@@ -59,7 +86,19 @@ if __name__=='__main__':
     archive='--archive' in sys.argv
     rows=json.loads(Path('archive.json').read_text('utf8')) if archive else fetch()
     items=build(rows,archive)
+    if not primary_ok:
+        previous=out.parent.parent/'news.json'
+        old=json.loads(previous.read_text('utf8')) if previous.exists() else {}
+        if not items and old.get('items'):
+            out.write_bytes(previous.read_bytes())
+            print('Kept last successful publication:',old['updated'])
+            raise SystemExit(0)
+        if items:
+            cached=[(a['title'],a['press'],a['date'],a['url']) for a in old.get('items',[])]
+            fresh=[(a['title'],a['press'],a['date'],a['url']) for a in items]
+            items=build(fresh+cached)
     if not items:raise SystemExit('No matching results. Keep previous publication.')
     source='기사 보관본 · 제목은 내용 요약' if archive else ('NewsData.io · 지연 가능' if os.getenv('NEWSDATA_API_KEY') else 'Google 뉴스 RSS · 정부 RSS 보조')
+    if not primary_ok:source='기후에너지환경부 RSS · 기존 기사 포함'
     out.write_text(json.dumps(dict(source=source,updated=now.strftime('%Y-%m-%d %H:%M'),items=items),ensure_ascii=False),'utf8')
     print(source,len(items))
